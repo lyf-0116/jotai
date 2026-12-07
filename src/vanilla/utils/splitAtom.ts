@@ -11,9 +11,15 @@ import type {
 const getCached = <T>(c: () => T, m: WeakMap<object, unknown>, k: object): T =>
   (m.has(k) ? m : m.set(k, c())).get(k) as T
 const cache1 = new WeakMap<object, unknown>()
-const memo2 = <T>(create: () => T, dep1: object, dep2: object): T => {
+const memo3 = <T>(
+  create: () => T,
+  dep1: object,
+  dep2: object,
+  dep3: object,
+): T => {
   const cache2 = getCached(() => new WeakMap<object, unknown>(), cache1, dep1)
-  return getCached(create, cache2, dep2)
+  const cache3 = getCached(() => new WeakMap<object, unknown>(), cache2, dep2)
+  return getCached(create, cache3, dep3)
 }
 const cacheKeyForEmptyKeyExtractor = {}
 
@@ -24,6 +30,34 @@ const isWritable = <Value, Args extends unknown[], Result>(
 
 const isFunction = <T>(x: T): x is T & ((...args: never[]) => unknown) =>
   typeof x === 'function'
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+const shallowEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) {
+    return true
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return (
+      a.length === b.length &&
+      a.every((value, index) => Object.is(value, b[index]))
+    )
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) {
+    return false
+  }
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.is(a[key], b[key]))
+  )
+}
 
 type SplitAtomAction<Item> =
   | { type: 'remove'; atom: PrimitiveAtom<Item> }
@@ -41,24 +75,28 @@ type SplitAtomAction<Item> =
 export function splitAtom<Item, Key>(
   arrAtom: WritableAtom<Item[], [Item[]], void>,
   keyExtractor?: (item: Item) => Key,
+  areEqual?: (prev: Item, next: Item) => boolean,
 ): WritableAtom<PrimitiveAtom<Item>[], [SplitAtomAction<Item>], void>
 
 export function splitAtom<Item, Key>(
   arrAtom: Atom<Item[]>,
   keyExtractor?: (item: Item) => Key,
+  areEqual?: (prev: Item, next: Item) => boolean,
 ): Atom<Atom<Item>[]>
 
 export function splitAtom<Item, Key>(
   arrAtom: WritableAtom<Item[], [Item[]], void> | Atom<Item[]>,
   keyExtractor?: (item: Item) => Key,
+  areEqual: (prev: Item, next: Item) => boolean = shallowEqual,
 ) {
-  return memo2(
+  return memo3(
     () => {
       type ItemAtom = PrimitiveAtom<Item> | Atom<Item>
       type Mapping = {
         arr: Item[]
         atomList: ItemAtom[]
         keyList: Key[]
+        atomMap: Map<Key, ItemAtom>
       }
       const mappingCache = new WeakMap<Item[], Mapping>()
       const getMapping = (arr: Item[], prev?: Item[]) => {
@@ -69,18 +107,20 @@ export function splitAtom<Item, Key>(
         const prevMapping = prev && mappingCache.get(prev)
         const atomList: Atom<Item>[] = []
         const keyList: Key[] = []
+        const atomMap = new Map<Key, ItemAtom>()
         arr.forEach((item, index) => {
           const key = keyExtractor
             ? keyExtractor(item)
             : (index as unknown as Key)
           keyList[index] = key
-          const cachedAtom =
-            prevMapping &&
-            prevMapping.atomList[prevMapping.keyList.indexOf(key)]
+          const cachedAtom = prevMapping?.atomMap.get(key)
           if (cachedAtom) {
             atomList[index] = cachedAtom
+            atomMap.set(key, cachedAtom)
             return
           }
+          let prevItem: Item | undefined
+          let hasPrevItem = false
           const read = (get: Getter) => {
             const prev = get(mappingAtom) as Mapping | undefined
             const currArr = get(arrAtom)
@@ -88,13 +128,18 @@ export function splitAtom<Item, Key>(
             const index = mapping.keyList.indexOf(key)
             if (index < 0 || index >= currArr.length) {
               // returning a stale value to avoid errors for use cases such as react-spring
-              const prevItem = arr[getMapping(arr).keyList.indexOf(key)]
-              if (prevItem) {
-                return prevItem
+              if (hasPrevItem) {
+                return prevItem as Item
               }
               throw new Error('splitAtom: index out of bounds for read')
             }
-            return currArr[index]!
+            const nextItem = currArr[index]!
+            if (hasPrevItem && areEqual(prevItem as Item, nextItem)) {
+              return prevItem as Item
+            }
+            prevItem = nextItem
+            hasPrevItem = true
+            return nextItem
           }
           const write = (
             get: Getter,
@@ -119,17 +164,19 @@ export function splitAtom<Item, Key>(
               ])
             }
           }
-          atomList[index] = isWritable(arrAtom) ? atom(read, write) : atom(read)
+          const itemAtom = isWritable(arrAtom) ? atom(read, write) : atom(read)
+          atomList[index] = itemAtom
+          atomMap.set(key, itemAtom)
         })
         if (
           prevMapping &&
           prevMapping.keyList.length === keyList.length &&
-          prevMapping.keyList.every((x, i) => x === keyList[i])
+          prevMapping.keyList.every((x, i) => Object.is(x, keyList[i]))
         ) {
           // not changed
           mapping = prevMapping
         } else {
-          mapping = { arr, atomList, keyList }
+          mapping = { arr, atomList, keyList, atomMap }
         }
         mappingCache.set(arr, mapping)
         return mapping
@@ -212,5 +259,6 @@ export function splitAtom<Item, Key>(
     },
     arrAtom,
     keyExtractor || cacheKeyForEmptyKeyExtractor,
+    areEqual,
   )
 }

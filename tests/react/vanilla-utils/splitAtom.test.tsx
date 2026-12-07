@@ -88,6 +88,112 @@ it('no unnecessary updates when updating atoms', () => {
   expect(dragonBox).toBeChecked()
 })
 
+it('keeps unchanged rows stable across equivalent snapshots', () => {
+  type Row = { id: string; value: number; note: string }
+  const rowsAtom = atom<Row[]>([
+    { id: 'a', value: 1, note: 'alpha' },
+    { id: 'b', value: 2, note: 'beta' },
+    { id: 'c', value: 3, note: 'gamma' },
+  ])
+  const rowAtomsAtom = splitAtom(rowsAtom, (row) => row.id)
+  const rowRenders = new Map<string, number>()
+  const rowMounts = new Map<string, number>()
+
+  const RowView = ({ rowAtom }: { rowAtom: PrimitiveAtom<Row> }) => {
+    const [row] = useAtom(rowAtom)
+    rowRenders.set(row.id, (rowRenders.get(row.id) || 0) + 1)
+    useEffect(() => {
+      rowMounts.set(row.id, (rowMounts.get(row.id) || 0) + 1)
+    }, [row.id])
+    return <div>{`${row.id}: ${row.value}`}</div>
+  }
+
+  const List = () => {
+    const rowAtoms = useAtomValue(rowAtomsAtom)
+    return (
+      <div>
+        {rowAtoms.map((rowAtom) => (
+          <RowView key={rowAtom.toString()} rowAtom={rowAtom} />
+        ))}
+      </div>
+    )
+  }
+
+  const Controls = () => {
+    const setRows = useSetAtom(rowsAtom)
+    return (
+      <div>
+        <button
+          onClick={() => setRows((rows) => rows.map((row) => ({ ...row })))}
+        >
+          refresh
+        </button>
+        <button
+          onClick={() =>
+            setRows((rows) =>
+              rows.map((row) =>
+                row.id === 'b' ? { ...row, value: row.value + 10 } : row,
+              ),
+            )
+          }
+        >
+          update
+        </button>
+      </div>
+    )
+  }
+
+  render(
+    <>
+      <List />
+      <Controls />
+    </>,
+  )
+
+  expect([...rowRenders.values()]).toEqual([1, 1, 1])
+
+  fireEvent.click(screen.getByText('refresh'))
+  expect([...rowRenders.values()]).toEqual([1, 1, 1])
+  expect([...rowMounts.values()]).toEqual([1, 1, 1])
+
+  fireEvent.click(screen.getByText('update'))
+  expect(rowRenders.get('a')).toBe(1)
+  expect(rowRenders.get('b')).toBe(2)
+  expect(rowRenders.get('c')).toBe(1)
+  expect([...rowMounts.values()]).toEqual([1, 1, 1])
+})
+
+it('writes to a row atom by key after the list is reordered', () => {
+  type Row = { id: string; value: number }
+  const rowsAtom = atom<Row[]>([
+    { id: 'a', value: 1 },
+    { id: 'b', value: 2 },
+    { id: 'c', value: 3 },
+  ])
+  const rowAtomsAtom = splitAtom(rowsAtom, (row) => row.id)
+  const store = createStore()
+  const initialAtoms = store.get(rowAtomsAtom)
+
+  store.set(rowsAtom, [
+    { id: 'c', value: 3 },
+    { id: 'a', value: 1 },
+    { id: 'b', value: 2 },
+  ])
+  const reorderedAtoms = store.get(rowAtomsAtom)
+  expect(reorderedAtoms).toEqual([
+    initialAtoms[2],
+    initialAtoms[0],
+    initialAtoms[1],
+  ])
+
+  store.set(initialAtoms[0]!, (row) => ({ ...row, value: 10 }))
+  expect(store.get(rowsAtom)).toEqual([
+    { id: 'c', value: 3 },
+    { id: 'a', value: 10 },
+    { id: 'b', value: 2 },
+  ])
+})
+
 it('removing atoms', () => {
   const todosAtom = atom<TodoItem[]>([
     { task: 'get cat food', checked: false },
